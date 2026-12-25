@@ -71,7 +71,7 @@ export class SentenceStreamer {
       const clause = /([,;:—–]|\s-\s)(\s+)/g;
       let last = -1;
       while ((m = clause.exec(b))) {
-        if (m.index >= this.firstChunkMinChars - 10) {
+        if (m.index + 1 >= this.firstChunkMinChars) {
           last = m.index + m[0].length;
           break;
         }

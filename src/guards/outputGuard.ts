@@ -25,6 +25,11 @@ const EMOJI = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}]/gu
 export function cleanForSpeech(sentence: string): string {
   return (
     sentence
+      // links: keep the label
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      // **bold** / __bold__ keep their words
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
       // *stage directions* and [bracketed notes] are never spoken
       .replace(/\*[^*]{1,80}\*/g, " ")
       .replace(/\[[^\]]{0,80}\]/g, " ")
@@ -32,8 +37,6 @@ export function cleanForSpeech(sentence: string): string {
       .replace(/^\s*(#{1,6}|[-*+•]|\d+[.)])\s+/gm, "")
       .replace(/[*_`#>|~]/g, "")
       .replace(EMOJI, "")
-      // links: keep the label
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/https?:\/\/\S+/g, "")
       .replace(/\s+/g, " ")
       .trim()
