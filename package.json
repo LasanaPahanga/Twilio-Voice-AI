@@ -1,0 +1,46 @@
+{
+  "name": "opal-switchboard",
+  "version": "1.0.0",
+  "description": "Voice-first NPC over a live phone call: Twilio ConversationRelay + Claude",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc -p .",
+    "typecheck": "tsc -p . --noEmit",
+    "test": "vitest run",
+    "chat": "tsx scripts/chat.ts",
+    "harness": "tsx scripts/harness.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LasanaPahanga/Twilio-Voice-AI.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/LasanaPahanga/Twilio-Voice-AI/issues"
+  },
+  "homepage": "https://github.com/LasanaPahanga/Twilio-Voice-AI#readme",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "twilio": "^6.4.1",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
