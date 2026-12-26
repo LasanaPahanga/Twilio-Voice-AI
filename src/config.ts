@@ -8,6 +8,8 @@ function bool(value: string | undefined, fallback: boolean): boolean {
 export type Effort = "low" | "medium" | "high";
 
 export const config = {
+  /** "agent-connect" (Twilio Agent Connect SDK, default) or "relay" (raw ConversationRelay). */
+  transport: (process.env.TRANSPORT || "agent-connect") as "agent-connect" | "relay",
   port: Number(process.env.PORT ?? 8080),
   publicHost: process.env.PUBLIC_HOST ?? "",
   twilioAuthToken: process.env.TWILIO_AUTH_TOKEN ?? "",

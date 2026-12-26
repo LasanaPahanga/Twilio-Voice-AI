@@ -18,18 +18,21 @@ Built for the **Twilio Voice AI Hackathon, Track 2: The Voice-First NPC**.
 flowchart LR
     Caller((Caller)) <--> Num[Twilio Phone Number]
     Num <--> PV[Programmable Voice]
-    PV -- "POST /voice" --> WH[Voice Webhook<br/>returns TwiML]
+    PV -- "POST /twiml" --> AC
     PV <--> CR[ConversationRelay<br/>speech to text, TTS voice,<br/>turn-taking, barge-in]
-    CR <-- "text over WebSocket /relay" --> Agent[Character Agent]
+    CR <-- "text over WebSocket /ws" --> AC[Twilio Agent Connect SDK<br/>webhook, signatures,<br/>prompt queue, streaming]
+    AC <-- "onMessageReady / onInterrupt<br/>sendStreamingResponse" --> Agent[Character Agent]
     Agent <--> KI[(Knowledge index<br/>lore, BM25)]
     Agent <--> Mem[(Caller memory)]
     Agent <--> St[(Mood and goal state)]
     Agent <-- "streamed tokens" --> LLM[Claude API]
 ```
 
-1. **Programmable Voice** receives the call and requests `POST /voice`. Our webhook loads the caller's memory and returns TwiML with `<Connect><ConversationRelay>`. The greeting goes in `welcomeGreeting`, so Opal speaks the moment the call connects, with no model round trip. Returning callers get a personalised greeting.
-2. **ConversationRelay** handles speech recognition, the ElevenLabs voice, turn detection, and interruptions. It talks to our server over a WebSocket, carrying text only.
-3. The **Character Agent** streams Claude's reply sentence by sentence back to ConversationRelay, so Opal starts speaking before the full reply has been generated.
+1. **Programmable Voice** receives the call and requests `POST /twiml`, served by **[Twilio Agent Connect](https://www.twilio.com/docs/conversations/agent-connect)**. Our `onInboundCallTwiml` hook loads the caller's memory and sets the ConversationRelay greeting, voice, and barge-in settings. Opal speaks the moment the call connects, with no model round trip, and returning callers get a personalised greeting.
+2. **ConversationRelay** handles speech recognition, the ElevenLabs voice, turn detection, and interruptions. Agent Connect terminates its WebSocket, validates Twilio signatures, and queues prompts one at a time per call.
+3. In Agent Connect's `onMessageReady` callback, the **Character Agent** streams Claude's reply sentence by sentence through `voiceChannel.sendStreamingResponse`, so Opal starts speaking before the full reply has been generated. On barge-in, `onInterrupt` aborts the turn, and `onCallEnded` saves her memory of the caller.
+
+The wiring is in [src/agentConnect/agentConnectApp.ts](src/agentConnect/agentConnectApp.ts). It uses Agent Connect's ConversationRelay-only mode, so you don't need to set up Conversation Orchestrator. A second transport, `TRANSPORT=relay`, speaks the raw ConversationRelay WebSocket protocol directly ([src/relay/](src/relay/)). Both transports drive the same agent.
 
 ## What happens on every turn
 
@@ -45,7 +48,7 @@ flowchart LR
 
 | Box | File | What it does |
 |---|---|---|
-| Voice webhook | [src/server.ts](src/server.ts), [src/twiml.ts](src/twiml.ts) | Validates the Twilio signature and returns ConversationRelay TwiML with the right greeting. |
+| Voice webhook | [src/agentConnect/agentConnectApp.ts](src/agentConnect/agentConnectApp.ts) | Agent Connect's `/twiml` route plus our per-caller greeting. The raw-relay version is [src/server.ts](src/server.ts). |
 | Session manager | [src/session/CallSession.ts](src/session/CallSession.ts) | One call from setup to hang-up: caller memory, silence nudges, wrap-up. |
 | Input guard | [src/guards/inputGuard.ts](src/guards/inputGuard.ts) | Catches prompt injection and abuse with regexes and answers in character, with no model call. Hangs up after three abusive lines. |
 | Context builder | [src/agent/ContextBuilder.ts](src/agent/ContextBuilder.ts) | A frozen, cached persona prompt, the spoken history, and a fresh private **call-state note** each turn (mood, trust, what Opal may reveal, retrieved lore). |
@@ -71,7 +74,7 @@ flowchart LR
 
 ## Run it yourself
 
-**You need:** Node 20+, a Twilio account with a voice-capable number, a Claude API credential, and a tunnel such as [ngrok](https://ngrok.com).
+**You need:** Node 22.13+, a Twilio account with a voice-capable number and an API key, a Claude API credential, and a tunnel such as [ngrok](https://ngrok.com).
 
 ```bash
 npm install
@@ -80,10 +83,12 @@ ant auth login            # or set ANTHROPIC_API_KEY in .env
 ```
 
 1. Start a tunnel: `ngrok http 8080`. Put its host (no `https://`) in `PUBLIC_HOST`.
-2. Put your Twilio **Auth Token** in `TWILIO_AUTH_TOKEN`. Webhook and WebSocket signatures are both verified.
+2. Fill in `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`, `TWILIO_API_SECRET` (Console > Account > API keys & tokens) and `TWILIO_PHONE_NUMBER`. Agent Connect rejects calls to any number not listed there. Webhook and WebSocket signatures are both verified.
 3. `npm start`
-4. In the Twilio Console, open your phone number and under **A call comes in** set the webhook to `https://<PUBLIC_HOST>/voice` (HTTP POST).
+4. In the Twilio Console, open your phone number and under **A call comes in** set the webhook to `https://<PUBLIC_HOST>/twiml` (HTTP POST).
 5. Call the number.
+
+With `TRANSPORT=relay` you only need `TWILIO_AUTH_TOKEN`, and the webhook is `https://<PUBLIC_HOST>/voice` instead.
 
 **No phone handy?** `npm run chat` talks to Opal in the terminal using the same agent, guards, and memory. Use `npm run chat -- --from +15550100` and `/bye` to test returning-caller memory.
 
@@ -91,6 +96,8 @@ ant auth login            # or set ANTHROPIC_API_KEY in .env
 
 | Variable | Default | Notes |
 |---|---|---|
+| `TRANSPORT` | `agent-connect` | `agent-connect` (Twilio Agent Connect SDK) or `relay` (raw ConversationRelay) |
+| `TAC_ANALYTICS_DISABLED` | `false` | `true` stops Agent Connect's anonymous usage analytics |
 | `LLM_MODEL` | `claude-opus-5-5` | Any Claude model ID |
 | `LLM_EFFORT` | `low` | `low` / `medium` / `high`. Lower gives faster replies. |
 | `LLM_FAST_MODE` | `false` | Claude fast mode: faster output at premium pricing |
@@ -102,8 +109,9 @@ ant auth login            # or set ANTHROPIC_API_KEY in .env
 ## Tests
 
 ```bash
-npm test          # 38 offline tests: guards, streamer, retrieval, memory, agent turn loop,
-                  # interruptions, tool limits, and an end-to-end ConversationRelay socket test
+npm test          # 44 offline tests: guards, streamer, retrieval, memory, agent turn loop,
+                  # interruptions, tool limits, and end-to-end socket tests for both
+                  # the Agent Connect server and the raw ConversationRelay server
 npm run harness   # live-model harness: in character, facts, speed (calls the Claude API)
 ```
 
