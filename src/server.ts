@@ -4,6 +4,8 @@ import twilio from "twilio";
 import { WebSocketServer } from "ws";
 import { buildGreeting } from "./agent/ContextBuilder.js";
 import { config } from "./config.js";
+import { type CallGuard, guardTwiml } from "./guard/CallGuard.js";
+import { type BrowserCalling, clientIp, type WebResponse } from "./web/browserCalling.js";
 import { log } from "./log.js";
 import { handleRelayConnection } from "./relay/ConversationRelayConnection.js";
 import type { CallDeps } from "./session/CallSession.js";
@@ -16,6 +18,8 @@ export interface ServerOptions {
   authToken: string;
   validateSignature: boolean;
   voiceOverride?: string;
+  guard?: CallGuard;
+  browser?: BrowserCalling;
 }
 
 /**
@@ -45,11 +49,32 @@ export function createServer(opts: ServerOptions) {
   };
 
   app.get("/health", (_req, res) => {
-    res.json({ ok: true, persona: opts.deps.persona.id, liveCalls: sessions.size });
+    res.json({ ok: true, persona: opts.deps.persona.id, transport: "relay", liveCalls: sessions.size, browserCalling: opts.browser?.enabled ?? false });
   });
+
+  if (opts.browser) {
+    const browser = opts.browser;
+    const send = (res: express.Response, r: WebResponse) => {
+      res.status(r.status).type(r.contentType);
+      if (r.headers) res.set(r.headers);
+      res.send(r.body);
+    };
+    app.get("/", (_req, res) => send(res, browser.page()));
+    app.get("/voice-sdk.js", (_req, res) => send(res, browser.sdk()));
+    app.post("/token", express.json({ limit: "2kb" }), (req, res) =>
+      send(res, browser.token(req.body, clientIp(req.headers, req.socket.remoteAddress))),
+    );
+  }
 
   app.post("/voice", verifyHttp, async (req, res) => {
     const from = String(req.body?.From ?? "");
+    const verdict = opts.guard?.check(from);
+    if (verdict && !verdict.ok) {
+      log.warn("call turned away", { reason: verdict.reason });
+      const offShift = opts.deps.persona.deflections.offShift ?? "The exchange is closed. Please call again tomorrow.";
+      res.type("text/xml").send(guardTwiml(verdict, offShift));
+      return;
+    }
     try {
       const memory = from ? await opts.deps.memoryStore.load(from) : null;
       const returning = Boolean(memory && memory.callCount > 0);
@@ -93,7 +118,7 @@ export function createServer(opts: ServerOptions) {
         return;
       }
     }
-    wss.handleUpgrade(req, socket, head, (ws) => handleRelayConnection(ws, opts.deps, sessions));
+    wss.handleUpgrade(req, socket, head, (ws) => handleRelayConnection(ws, opts.deps, sessions, opts.guard));
   });
 
   return { app, server, sessions };

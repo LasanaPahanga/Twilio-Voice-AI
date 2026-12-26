@@ -61,6 +61,8 @@ flowchart LR
 | Knowledge index | [src/knowledge/KnowledgeIndex.ts](src/knowledge/KnowledgeIndex.ts) | BM25 over the lore files. Runs in-process in under a millisecond and needs no embedding service. |
 | Call end | [src/session/CallEnd.ts](src/session/CallEnd.ts) | Transcript log with speed data, a short summary of the call, and caller memory for next time. |
 | Caller memory | [src/memory/CallerMemoryStore.ts](src/memory/CallerMemoryStore.ts) | One JSON file per caller, keyed by a salted hash. Raw phone numbers are never stored. |
+| Call guard | [src/guard/CallGuard.ts](src/guard/CallGuard.ts) | Budget protection: per-caller daily limit, concurrent and daily caps, per-IP token limit. The session also enforces a maximum call length. |
+| Browser calling | [src/web/browserCalling.ts](src/web/browserCalling.ts), [src/web/callPage.ts](src/web/callPage.ts) | The "Ring the Exchange" web page, the Voice JavaScript SDK bundle, and short-lived access tokens. |
 
 ### Design choices worth knowing
 
@@ -90,6 +92,30 @@ ant auth login            # or set ANTHROPIC_API_KEY in .env
 
 With `TRANSPORT=relay` you only need `TWILIO_AUTH_TOKEN`, and the webhook is `https://<PUBLIC_HOST>/voice` instead.
 
+### Call Opal from a browser
+
+The server serves a "Ring the Exchange" page at `https://<PUBLIC_HOST>/`. It uses the [Twilio Voice JavaScript SDK](https://www.twilio.com/docs/voice/sdks/javascript), so anyone with a microphone can call Opal without a phone. Browser calls cost less than phone calls, and judges can use the same link.
+
+1. In the Console, open **Voice > TwiML > TwiML Apps** and create an app. Set its **Voice Request URL** to `https://<PUBLIC_HOST>/twiml` (HTTP POST).
+2. Put the app's SID (`AP...`) in `TWILIO_TWIML_APP_SID`. The page uses the API key and secret you already set.
+3. Restart and open `https://<PUBLIC_HOST>/`.
+
+Each browser gets a random anonymous caller ID kept in local storage, so Opal remembers returning browser callers too. Without `TWILIO_TWIML_APP_SID`, the page shows the dial-in number only.
+
+### Budget protection
+
+A public demo number can be abused. These limits make sure one caller can't drain your Twilio credit:
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MAX_CALL_SECONDS` | `600` | Opal says goodnight and hangs up when a call reaches this length |
+| `MAX_CALLS_PER_CALLER_PER_DAY` | `10` | Later calls from the same number or browser hear a short "off shift" line and are hung up |
+| `MAX_CONCURRENT_CALLS` | `5` | Calls beyond this get a busy signal |
+| `MAX_CALLS_PER_DAY` | `150` | Total daily calls, after which every call gets a busy signal |
+| `TOKENS_PER_IP_PER_HOUR` | `10` | Browser call tokens per IP address per hour |
+
+Turned-away calls are rejected before ConversationRelay starts, so they cost almost nothing. Days reset at midnight UTC. Webhook and WebSocket signatures are still checked on every call.
+
 **No phone handy?** `npm run chat` talks to Opal in the terminal using the same agent, guards, and memory. Use `npm run chat -- --from +15550100` and `/bye` to test returning-caller memory.
 
 ### Configuration
@@ -109,9 +135,10 @@ With `TRANSPORT=relay` you only need `TWILIO_AUTH_TOKEN`, and the webhook is `ht
 ## Tests
 
 ```bash
-npm test          # 44 offline tests: guards, streamer, retrieval, memory, agent turn loop,
-                  # interruptions, tool limits, and end-to-end socket tests for both
-                  # the Agent Connect server and the raw ConversationRelay server
+npm test          # 60 offline tests: guards, streamer, retrieval, memory, agent turn loop,
+                  # interruptions, tool limits, call limits, browser calling, and
+                  # end-to-end socket tests for both the Agent Connect server and
+                  # the raw ConversationRelay server
 npm run harness   # live-model harness: in character, facts, speed (calls the Claude API)
 ```
 

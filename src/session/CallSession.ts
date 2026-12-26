@@ -19,6 +19,8 @@ export interface CallDeps {
   maxTrustGainPerCall: number;
   /** Seconds of caller silence before a nudge (0 disables). */
   silenceNudgeSec: number;
+  /** Hard cap on call length in seconds (0 disables). */
+  maxCallSeconds?: number;
 }
 
 /**
@@ -32,6 +34,7 @@ export class CallSession {
   private readonly stateUpdater: StateUpdater;
   private silenceTimer: NodeJS.Timeout | null = null;
   private silenceNudges = 0;
+  private callTimer: NodeJS.Timeout | null = null;
   private endPromise: Promise<void> | null = null;
 
   private constructor(
@@ -90,6 +93,7 @@ export class CallSession {
     });
     // The greeting is spoken by ConversationRelay's welcomeGreeting.
     session.armSilenceTimer();
+    session.armCallTimer();
     return session;
   }
 
@@ -117,6 +121,7 @@ export class CallSession {
 
   private async finish(reason: string): Promise<void> {
     this.clearSilenceTimer();
+    if (this.callTimer) clearTimeout(this.callTimer);
     this.agent.cancelActive();
     this.state.ended = true;
     this.state.transcript.push({ at: new Date().toISOString(), role: "event", text: `call ended: ${reason}`, turn: this.state.turn });
@@ -128,6 +133,25 @@ export class CallSession {
     } catch (err) {
       log.error("call wrap-up failed", { callSid: this.state.callSid, error: String(err) });
     }
+  }
+
+  /** Budget fuse: wrap up in character once the call hits its time limit. */
+  private armCallTimer(): void {
+    const limit = this.deps.maxCallSeconds ?? 0;
+    if (!limit) return;
+    this.callTimer = setTimeout(() => this.onTimeUp(), limit * 1000);
+    this.callTimer.unref?.();
+  }
+
+  private onTimeUp(): void {
+    if (this.state.ended) return;
+    log.info("call time limit reached", { callSid: this.state.callSid });
+    this.clearSilenceTimer();
+    this.agent.cancelActive();
+    const line = this.state.persona.deflections.timeUp ?? this.state.persona.farewell;
+    this.state.transcript.push({ at: new Date().toISOString(), role: "event", text: "time limit reached", turn: this.state.turn });
+    this.sink.sendText(`${line} `, true);
+    this.sink.endCall("time limit");
   }
 
   private armSilenceTimer(): void {

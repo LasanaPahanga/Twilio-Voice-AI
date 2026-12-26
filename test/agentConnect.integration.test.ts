@@ -6,6 +6,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { createAgentConnectApp } from "../src/agentConnect/agentConnectApp.js";
 import { TokenQueue } from "../src/agentConnect/TokenQueue.js";
+import { CallGuard } from "../src/guard/CallGuard.js";
+import { BrowserCalling } from "../src/web/browserCalling.js";
 import { KnowledgeIndex } from "../src/knowledge/KnowledgeIndex.js";
 import { CallerMemoryStore } from "../src/memory/CallerMemoryStore.js";
 import { loadPersona } from "../src/persona/persona.js";
@@ -27,7 +29,7 @@ afterEach(async () => {
   stopApp = null;
 });
 
-async function boot(llm: FakeLlm) {
+async function boot(llm: FakeLlm, extras: { guard?: CallGuard; browser?: BrowserCalling } = {}) {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "opal-tac-"));
   const memoryStore = new CallerMemoryStore(dataDir, "test");
   const port = 20000 + Math.floor(Math.random() * 20000);
@@ -52,6 +54,7 @@ async function boot(llm: FakeLlm) {
     port,
     host: "127.0.0.1",
     hangupDelayMs: 10,
+    ...extras,
   });
   await app.server.start();
   stopApp = () => app.stop();
@@ -199,5 +202,59 @@ describe("Twilio Agent Connect transport", () => {
     expect(msgs.map((m) => m.token ?? "").join("")).toContain("Toodle-oo, hon!");
     expect(JSON.parse(msgs.find((m) => m.type === "end")!.handoffData!)).toEqual({ reason: "goodbye" });
     ws.close();
+  });
+
+  it("turns away a caller over the daily limit before TAC answers", async () => {
+    const guard = new CallGuard({ maxCallsPerCallerPerDay: 1, maxConcurrentCalls: 5, maxCallsPerDay: 100, tokensPerIpPerHour: 10 });
+    guard.callStarted("CA_old", CALLER);
+    guard.callEnded("CA_old");
+    const { port } = await boot(new FakeLlm(), { guard });
+    const res = await postTwiml(port, { From: CALLER, To: OUR_NUMBER, CallSid: "CA2" });
+    const xml = await res.text();
+    expect(xml).toContain("<Say>");
+    expect(xml).toContain("off shift");
+    expect(xml).not.toContain("ConversationRelay");
+    // Another caller still gets through.
+    const ok = await postTwiml(port, { From: "+15550199", To: OUR_NUMBER, CallSid: "CA3" });
+    expect(await ok.text()).toContain("<ConversationRelay");
+  });
+
+  it("counts live calls and frees the slot when a caller hangs up without speaking", async () => {
+    const guard = new CallGuard({ maxCallsPerCallerPerDay: 10, maxConcurrentCalls: 5, maxCallsPerDay: 100, tokensPerIpPerHour: 10 });
+    const { port, app } = await boot(new FakeLlm(), { guard });
+    const { ws } = await openRelay(port);
+    ws.send(setup("CA_silent"));
+    await waitFor(() => guard.activeCalls === 1);
+    ws.close();
+    await waitFor(() => guard.activeCalls === 0 && app.calls.size === 0, 5000);
+  });
+
+  it("serves the browser call page and voice tokens", async () => {
+    const guard = new CallGuard({ maxCallsPerCallerPerDay: 10, maxConcurrentCalls: 5, maxCallsPerDay: 100, tokensPerIpPerHour: 10 });
+    const browser = new BrowserCalling(
+      {
+        accountSid: "AC00000000000000000000000000000000",
+        apiKey: "SK00000000000000000000000000000000",
+        apiSecret: "secret",
+        twimlAppSid: "AP00000000000000000000000000000000",
+        phoneNumber: OUR_NUMBER,
+        maxCallSeconds: 600,
+      },
+      persona,
+      guard,
+    );
+    const { port } = await boot(new FakeLlm(), { guard, browser });
+    const page = await fetch(`http://127.0.0.1:${port}/`);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    expect(await page.text()).toContain("Ring the");
+    const sdk = await fetch(`http://127.0.0.1:${port}/voice-sdk.js`);
+    expect(sdk.status).toBe(200);
+    const tok = await fetch(`http://127.0.0.1:${port}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ identity: "opal-0123456789abcdef" }),
+    });
+    expect(tok.status).toBe(200);
+    expect((await tok.json()).identity).toBe("opal-0123456789abcdef");
   });
 });

@@ -31,4 +31,18 @@ export const config = {
   /** Seconds of caller silence before the character checks in (0 = off). */
   silenceNudgeSec: Number(process.env.SILENCE_NUDGE_SEC ?? 10),
   abuseStrikesBeforeHangup: 3,
+
+  /** Budget protection for a public demo (see src/guard/CallGuard.ts). */
+  maxCallSeconds: Number(process.env.MAX_CALL_SECONDS ?? 600),
+  maxCallsPerCallerPerDay: Number(process.env.MAX_CALLS_PER_CALLER_PER_DAY ?? 10),
+  maxConcurrentCalls: Number(process.env.MAX_CONCURRENT_CALLS ?? 5),
+  maxCallsPerDay: Number(process.env.MAX_CALLS_PER_DAY ?? 150),
+  tokensPerIpPerHour: Number(process.env.TOKENS_PER_IP_PER_HOUR ?? 10),
+
+  /** Browser calling (Twilio Voice JavaScript SDK). Needs a TwiML App. */
+  twilioAccountSid: process.env.TWILIO_ACCOUNT_SID ?? "",
+  twilioApiKey: process.env.TWILIO_API_KEY ?? "",
+  twilioApiSecret: process.env.TWILIO_API_SECRET ?? "",
+  twimlAppSid: process.env.TWILIO_TWIML_APP_SID ?? "",
+  phoneNumber: process.env.TWILIO_PHONE_NUMBER ?? "",
 };

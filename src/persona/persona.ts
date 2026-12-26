@@ -23,6 +23,8 @@ const PersonaSchema = z.object({
     abuseHangup: z.string(),
     error: z.string(),
     silence: z.string(),
+    timeUp: z.string().optional(),
+    offShift: z.string().optional(),
   }),
   farewell: z.string(),
   persona: z.string(),

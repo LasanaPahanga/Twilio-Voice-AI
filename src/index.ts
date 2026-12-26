@@ -1,5 +1,6 @@
 import { createAgentConnectApp } from "./agentConnect/agentConnectApp.js";
 import { config } from "./config.js";
+import { CallGuard } from "./guard/CallGuard.js";
 import { KnowledgeIndex } from "./knowledge/KnowledgeIndex.js";
 import { ClaudeLlm } from "./llm/ClaudeLlm.js";
 import { log } from "./log.js";
@@ -7,6 +8,7 @@ import { CallerMemoryStore } from "./memory/CallerMemoryStore.js";
 import { loadPersona } from "./persona/persona.js";
 import { assertProductionConfig, createServer } from "./server.js";
 import type { CallDeps } from "./session/CallSession.js";
+import { BrowserCalling } from "./web/browserCalling.js";
 
 /**
  * Entry point. Two transports share the same Character Agent:
@@ -29,9 +31,34 @@ const deps: CallDeps = {
   dataDir: config.dataDir,
   maxTrustGainPerCall: config.maxTrustGainPerCall,
   silenceNudgeSec: config.silenceNudgeSec,
+  maxCallSeconds: config.maxCallSeconds,
 };
+const guard = new CallGuard({
+  maxCallsPerCallerPerDay: config.maxCallsPerCallerPerDay,
+  maxConcurrentCalls: config.maxConcurrentCalls,
+  maxCallsPerDay: config.maxCallsPerDay,
+  tokensPerIpPerHour: config.tokensPerIpPerHour,
+});
+const browser = new BrowserCalling(
+  {
+    accountSid: config.twilioAccountSid,
+    apiKey: config.twilioApiKey,
+    apiSecret: config.twilioApiSecret,
+    twimlAppSid: config.twimlAppSid,
+    phoneNumber: config.phoneNumber,
+    maxCallSeconds: config.maxCallSeconds,
+  },
+  persona,
+  guard,
+);
 const voiceOverride = process.env.TTS_VOICE || undefined;
-const startup = { persona: persona.id, loreChunks: index.size, model: config.llmModel, effort: config.llmEffort };
+const startup = {
+  persona: persona.id,
+  loreChunks: index.size,
+  model: config.llmModel,
+  effort: config.llmEffort,
+  browserCalling: browser.enabled ? `https://${config.publicHost || "<host>"}/` : "off (set TWILIO_TWIML_APP_SID)",
+};
 
 let stop: () => Promise<void>;
 
@@ -43,6 +70,8 @@ if (config.transport === "relay") {
     authToken: config.twilioAuthToken,
     validateSignature: config.validateTwilioSignature,
     voiceOverride,
+    guard,
+    browser,
   });
   server.listen(config.port, () => {
     log.info("server listening", { transport: "relay", port: config.port, voiceWebhook: `https://${config.publicHost}/voice`, ...startup });
@@ -56,7 +85,7 @@ if (config.transport === "relay") {
   if (!process.env.TWILIO_VOICE_PUBLIC_DOMAIN && config.publicHost) {
     process.env.TWILIO_VOICE_PUBLIC_DOMAIN = config.publicHost;
   }
-  const app = await createAgentConnectApp({ deps, port: config.port, voiceOverride });
+  const app = await createAgentConnectApp({ deps, port: config.port, voiceOverride, guard, browser });
   await app.server.start();
   log.info("server listening", {
     transport: "agent-connect",

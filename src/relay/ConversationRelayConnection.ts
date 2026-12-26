@@ -1,5 +1,6 @@
 import type { WebSocket } from "ws";
 import type { VoiceSink } from "../agent/VoiceSink.js";
+import type { CallGuard } from "../guard/CallGuard.js";
 import { log } from "../log.js";
 import { CallSession, type CallDeps } from "../session/CallSession.js";
 import type { SessionManager } from "../session/SessionManager.js";
@@ -12,8 +13,14 @@ import { parseInbound, type OutboundMessage } from "./protocol.js";
  * this class only moves text. Prompts that arrive before setup has finished
  * loading caller memory are queued, not dropped.
  */
-export function handleRelayConnection(ws: WebSocket, deps: CallDeps, sessions: SessionManager): void {
+export function handleRelayConnection(
+  ws: WebSocket,
+  deps: CallDeps,
+  sessions: SessionManager,
+  guard?: CallGuard,
+): void {
   let session: CallSession | null = null;
+  let callSid: string | null = null;
   let starting: Promise<CallSession> | null = null;
 
   const send = (msg: OutboundMessage) => {
@@ -41,6 +48,9 @@ export function handleRelayConnection(ws: WebSocket, deps: CallDeps, sessions: S
     }
     switch (msg.type) {
       case "setup":
+        if (starting) break;
+        callSid = msg.callSid;
+        guard?.callStarted(msg.callSid, msg.from);
         starting = CallSession.start(msg.callSid, msg.from, deps, sink).then((s) => {
           session = s;
           sessions.add(msg.callSid, s);
@@ -72,6 +82,7 @@ export function handleRelayConnection(ws: WebSocket, deps: CallDeps, sessions: S
   });
 
   const close = (reason: string) => {
+    if (callSid) guard?.callEnded(callSid);
     void withSession(async (s) => {
       sessions.remove(s.state.callSid);
       await s.end(reason);
